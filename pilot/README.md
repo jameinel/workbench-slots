@@ -82,7 +82,7 @@ read the token without echoing or placing it in shell history:
 
 ```bash
 read -rs -p 'Copilot-only token: ' COPILOT_GITHUB_TOKEN; printf '\n'
-COPILOT_GITHUB_TOKEN="$COPILOT_GITHUB_TOKEN" copilot
+COPILOT_GITHUB_TOKEN="$COPILOT_GITHUB_TOKEN" copilot --max-ai-credits 300
 unset COPILOT_GITHUB_TOKEN
 ```
 

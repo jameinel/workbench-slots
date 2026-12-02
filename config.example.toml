@@ -1,14 +1,20 @@
-# Illustrative schema; there is no configuration loader yet.
 # Use a private config.local.toml for real repositories and paths.
 [workbench]
-slots = 4
+slots = 1
 tmux_session = "workbench"
-runtime_root = "~/example/workbench-runtime"
+runtime_root = "~/.local/state/workbench-slots/controller"
+
+# Optional. These are lookup attributes, not the token.
+# [workbench.secret_attributes]
+# service = "workbench-copilot"
+# account = "pilot"
 
 [projects.example]
 checkout_root = "~/example/agent-checkouts/example"
 planning_root = "~/example/planning"
+planning_snapshot = "~/example/shared-planning-view"
 commit_policy = "unsigned-checkpoints"
+max_ai_credits = 300
 
 # Assignments use existing paths, not a branch-to-task registry:
 # slots assign 2 ~/example/agent-checkouts/example/bootstrap-stack ~/example/planning/upstream/bootstrap

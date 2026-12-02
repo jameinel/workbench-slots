@@ -20,11 +20,11 @@ The agent can edit, build, test, and prepare local checkpoints or PR
 updates. Signing keys and GitHub write credentials stay on the host. You
 review and approve the specific push, PR edit, or reply before it goes out.
 
-**Status:** single-slot pilot. Fresh launches, task mounts, and teardown
-after guest edits have been tested manually. There is no controller or
-publishing automation yet.
+**Status:** the host controller supports assignment and release. Start
+with one slot and disposable data. Publishing remains manual.
 
 - [Design and decisions](docs/design.md)
+- [Operator workflow: credentials, branch breakout, resuming, and closeout](docs/workflow.md)
 - [Pilot and acceptance checks](docs/pilot.md)
 - [Manual pilot setup](pilot/README.md)
 - [Illustrative local configuration](config.example.toml)
@@ -33,3 +33,32 @@ This repository is for reusable tooling and documentation. Configure real
 repositories, checkout paths, and planning paths locally. Keep live
 assignments, runtime directories, reviews, credentials, and logs outside the
 tracked project. No credential belongs in the configuration file.
+
+## Run a slot
+
+On the Linux host, install Workshop, tmux, Python 3.11+ with PyYAML
+(`python3-yaml` on Ubuntu), and GNU `mv` with `--exchange`. For keyring
+setup, use `secret-tool` on the host. Copy `config.example.toml` to
+`config.local.toml` and set your checkout root, planning root, and a
+separate directory containing only the shared planning files to snapshot.
+Use a private runtime root outside the repo and outside those directories.
+If you want automatic Copilot launch, configure the lookup attributes of
+your [dedicated Copilot token](docs/workflow.md#create-or-rotate-a-copilot-token)
+in the host keyring.
+
+```sh
+./slots list
+./slots assign 1 ~/example/agent-checkouts/example/bootstrap-stack ~/example/planning/upstream/bootstrap
+tmux attach -t workbench
+./slots release 1
+```
+
+Use `assign ... --shell` to test without connecting a credential or to
+enter a token manually. Copilot launched by the controller starts with
+a soft limit of 300 AI credits unless overridden in the project config.
+`list` shows controller reservations, not live guest health. `release`
+asks before interrupting an active assignment; use `--yes` for explicit
+noninteractive confirmation. It leaves the checkout and notes intact.
+If assignment or release is interrupted, retry `release` before assigning
+the slot again. Do not run Workshop manually against an agent-used
+runtime directory.

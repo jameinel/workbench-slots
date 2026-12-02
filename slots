@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Host-side Workshop slot controller."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parent
+TEMPLATE = ROOT / "pilot/project/.workshop"
+GUEST_STATUS = (
+    'git --no-pager log -1 --format="%h %s" && '
+    'git --no-pager status --short --branch'
+)
+
+
+class SlotError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise SlotError(message)
+
+
+def call(*args, capture=True):
+    return subprocess.run(
+        args, check=True, text=True, stdout=subprocess.PIPE if capture else None,
+    ).stdout
+
+
+def absolute(value):
+    require(isinstance(value, str) and value, "Expected a nonempty path")
+    path = Path(value).expanduser().absolute()
+    require(not any(ord(char) < 32 for char in str(path)), f"Invalid path: {str(path)!r}")
+    return path
+
+
+def overlaps(left, right):
+    return left.is_relative_to(right) or right.is_relative_to(left)
+
+
+def directory(value):
+    path = absolute(value)
+    resolved = path.resolve(strict=True)
+    require(path == resolved and path.is_dir(), f"Not a canonical directory: {path}")
+    return path
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            json.dump(data, out, indent=2)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(tmp, path)
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+@contextmanager
+def locked(runtime):
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(directory(str(runtime)) == runtime, "Invalid runtime directory")
+    mode = runtime.stat()
+    require(
+        mode.st_uid == os.getuid() and stat.S_IMODE(mode.st_mode) == 0o700,
+        f"Runtime directory must be owned by you and mode 0700: {runtime}",
+    )
+    with (runtime / "controller.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def identity(path):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode), f"Expected a directory: {path}")
+    return [info.st_dev, info.st_ino]
+
+
+def project_id(project):
+    lock = project / ".workshop.lock"
+    require(stat.S_ISREG(lock.lstat().st_mode), f"Invalid project lock: {lock}")
+    value = lock.read_text()
+    require(re.fullmatch(r"[a-f0-9]{8}", value), f"Invalid project ID in {lock}")
+    return value
+
+
+def snapshot(source, target):
+    """Copy the operator's selected planning view, not the live notes tree."""
+    target.mkdir(mode=0o755)
+    for entry in source.iterdir():
+        require(entry.name != ".git", f"Git metadata in planning snapshot: {entry}")
+        mode = entry.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            snapshot(entry, target / entry.name)
+        elif stat.S_ISREG(mode):
+            with os.fdopen(os.open(entry, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src:
+                require(stat.S_ISREG(os.fstat(src.fileno()).st_mode), f"Not a file: {entry}")
+                with (target / entry.name).open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        else:
+            raise SlotError(f"Planning snapshot contains a non-regular entry: {entry}")
+
+
+def prepare(project, name, secret):
+    shutil.copytree(TEMPLATE / "pilot", project / ".workshop/pilot")
+    hook = project / ".workshop/pilot/hooks/setup-base"
+    hook.chmod(0o755)
+    definition = yaml.safe_load((TEMPLATE / "slot-1.yaml").read_text())
+    definition["name"] = name
+    if secret:
+        definition["sdks"].insert(0, {
+            "name": "system",
+            "slots": {"copilot-token": {"interface": "secret", "attributes": secret}},
+        })
+    (project / f".workshop/{name}.yaml").write_text(yaml.safe_dump(definition, sort_keys=False))
+
+
+def workshop(project, *args, **kwargs):
+    return call("workshop", "-p", str(project), *args, **kwargs)
+
+
+def status(project, name):
+    output = workshop(project, "list", "--no-headers")
+    rows = [line.split() for line in output.splitlines() if line.split()[:1] == [name]]
+    require(len(rows) == 1 and len(rows[0]) >= 2, f"Could not determine status of {name}")
+    return rows[0][1].lower()
+
+
+def verify_mounts(project, name, paths):
+    info = yaml.safe_load(workshop(project, "info", name))
+    require(info["status"] == "ready", f"{name} did not reach ready")
+    mounts = info["sdks"]["pilot"]["mounts"]
+    for plug, source in paths.items():
+        mount = mounts[plug]
+        require(
+            Path(mount["host-source"]).expanduser() == source
+            and mount["workshop-target"] == f"/{plug}",
+            f"Unexpected {plug} mount on {name}",
+        )
+
+
+def tmux_session(name):
+    existing = subprocess.run(
+        ["tmux", "display-message", "-p", "-t", f"={name}:", "#{session_id}"],
+        text=True, capture_output=True,
+    )
+    if existing.returncode == 0:
+        return existing.stdout.strip()
+    return call(
+        "tmux", "new-session", "-d", "-P", "-F", "#{session_id}",
+        "-s", name, "-n", "coordinator", "-c", str(ROOT),
+    ).strip()
+
+
+def checkpoint_exists(notes):
+    directory_fd = os.open(notes, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            info = os.stat(".checkpoint.md", dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        require(stat.S_ISREG(info.st_mode), "Checkpoint proposal is not a regular file")
+        return True
+    finally:
+        os.close(directory_fd)
+
+
+class Controller:
+    def __init__(self, config, runtime, records):
+        self.config = config
+        self.runtime = runtime
+        self.records = records
+        self.settings = config["workbench"]
+        self.session = self.settings.get("tmux_session", "workbench")
+        self.count = self.settings.get("slots", 1)
+        require(type(self.count) is int and 1 <= self.count <= 4, "slots must be between 1 and 4")
+        require(re.fullmatch(r"[A-Za-z0-9_-]+", self.session), "Invalid tmux session name")
+        self.secret = self.settings.get("secret_attributes", {})
+        require(
+            isinstance(self.secret, dict)
+            and all(isinstance(v, str) and v for v in self.secret.values()),
+            "secret_attributes must contain only nonempty keyring lookup strings",
+        )
+
+    def persist(self):
+        save(self.runtime / "assignments.json", self.records)
+
+    def transition(self, record, phase):
+        record["phase"] = phase
+        self.persist()
+
+    def list(self):
+        print("SLOT\tCONTROLLER STATE\tWORKSHOP / TMUX")
+        for n in range(1, max([self.count, *(int(k) for k in self.records)]) + 1):
+            record = self.records.get(str(n))
+            if not record:
+                print(f"{n}\tfree")
+                continue
+            print(f"{n}\t{record['phase']}\t{record['project_id'] or '?'} / {record['session']}:{n}")
+            print(f"  checkout: {record['checkout']!r}\n  notes:    {record['notes']!r}")
+            print(f"  runtime:  {record['project']!r}")
+            if record.get("branch"):
+                print(f"  branch at assignment (guest-reported): {record['branch']!r}")
+
+    def assign(self, n, checkout_arg, notes_arg, shell):
+        key = str(n)
+        require(1 <= n <= self.count, f"Slot must be between 1 and {self.count}")
+        require(key not in self.records, f"Slot {n} is reserved; use slots release {n}")
+        checkout, notes = directory(checkout_arg), directory(notes_arg)
+        matches = []
+        for config in self.config["projects"].values():
+            code_root = directory(config["checkout_root"])
+            notes_root = directory(config["planning_root"])
+            if (checkout != code_root and checkout.is_relative_to(code_root)
+                    and notes != notes_root and notes.is_relative_to(notes_root)):
+                matches.append(config)
+        require(len(matches) == 1, "Paths must match exactly one configured project")
+        config = matches[0]
+        require(config.get("commit_policy", "unsigned-checkpoints") == "unsigned-checkpoints",
+                "Only the unsigned-checkpoints policy is implemented")
+        planning = directory(config["planning_snapshot"])
+        require(stat.S_ISDIR((checkout / ".git").lstat().st_mode),
+                "Checkout needs independent .git metadata (not a linked worktree)")
+        mounts = (checkout, notes, planning)
+        for i, path in enumerate(mounts):
+            require(not any(overlaps(path, other) for other in (ROOT, self.runtime, *mounts[:i])),
+                    f"Overlapping mount or controller paths: {path}")
+            for record in self.records.values():
+                require(not any(overlaps(path, Path(record[field])) for field in ("checkout", "notes")),
+                        f"Mount overlaps another reservation: {path}")
+        credits = config.get("max_ai_credits", 300)
+        require(type(credits) is int and credits >= 30, "max_ai_credits must be at least 30")
+        require(shell or self.secret, "Configure secret_attributes or use --shell for manual login")
+
+        session = tmux_session(self.session)
+        indices = call("tmux", "list-windows", "-t", session, "-F", "#{window_index}").splitlines()
+        require("0" in indices, "tmux session needs a coordinator at window 0")
+        require(key not in indices, f"tmux window {self.session}:{n} already exists")
+
+        assignment = Path(tempfile.mkdtemp(prefix=f"slot-{n}-", dir=self.runtime))
+        project = assignment / "project"
+        name = f"slot-{n}"
+        record = self.records[key] = {
+            "phase": "launching", "project": str(project), "project_id": None,
+            "checkout": str(checkout), "notes": str(notes), "session": self.session,
+        }
+        self.persist()
+        prepare(project, name, self.secret)
+        planning_copy = assignment / "planning"
+        snapshot(planning, planning_copy)
+        snapshot_date = planning_copy / ".workbench-snapshot"
+        with snapshot_date.open("x") as date:
+            date.write(datetime.now(timezone.utc).isoformat() + "\n")
+        shutil.copytree(project, assignment / "trusted")
+
+        workshop(project, "launch", name, capture=False)
+        record["project_id"] = project_id(project)
+        self.transition(record, "mounting")
+        workshop(project, "stop", name, capture=False)
+        paths = {"workspace": checkout, "notes": notes, "planning": planning_copy}
+        for plug, path in paths.items():
+            workshop(project, "remount", f"{name}/pilot:{plug}", str(path))
+        workshop(project, "start", name, capture=False)
+        verify_mounts(project, name, paths)
+        record["branch"] = workshop(
+            project, "exec", "-w", "/workspace", name, "--", "sh", "-ec",
+            'test "$(git rev-parse --absolute-git-dir)" = /workspace/.git; '
+            'test "$(git rev-parse --path-format=absolute --git-common-dir)" = /workspace/.git; '
+            'git symbolic-ref --short HEAD',
+        ).strip()
+        if self.secret and not shell:
+            workshop(project, "connect", f"{name}/copilot:github-token", f"{name}/system:copilot-token")
+            workshop(project, "exec", "-w", "/workspace", name, "--", "sh", "-ec",
+                     'value=$(workshopctl get-secret copilot.github-token); test -n "$value"')
+
+        window = call(
+            "tmux", "new-window", "-d", "-P", "-F", "#{window_id}",
+            "-t", f"{session}:{n}", "-n", f"{n}: {checkout.name}", "sleep", "30",
+        ).strip()
+        call("tmux", "set-window-option", "-t", window, "@workbench_assignment", assignment.name)
+        for setting in ("allow-rename", "automatic-rename"):
+            call("tmux", "set-window-option", "-t", window, setting, "off")
+        call("tmux", "set-window-option", "-t", window, "remain-on-exit", "on")
+        guest = ("bash", "-il") if shell else ("copilot", "--max-ai-credits", str(credits))
+        # Persist the trust boundary before starting a guest-controlled pane.
+        self.transition(record, "starting")
+        call(
+            "tmux", "respawn-pane", "-k", "-t", window, "workshop", "-p", str(project),
+            "exec", "-i", "-w", "/workspace", name, "--",
+            "env", "-u", "COPILOT_GITHUB_TOKEN", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", *guest,
+        )
+        self.transition(record, "ready")
+        print(f"Assigned slot {n}. Attach with: tmux attach -t {self.session}")
+
+    def seal(self, record, project):
+        if "clean_inode" not in record:
+            clean = Path(tempfile.mkdtemp(prefix="replacement-", dir=project.parent))
+            shutil.copytree(project.parent / "trusted", clean, dirs_exist_ok=True)
+            (clean / ".workshop.lock").write_text(record["project_id"])
+            record["replacement"] = str(clean)
+            record["clean_inode"] = identity(clean)
+            self.persist()
+        clean = Path(record["replacement"])
+        if identity(project) != record["clean_inode"]:
+            require(identity(clean) == record["clean_inode"], "Trusted replacement has gone missing")
+            call("mv", "--exchange", "--no-copy", "--no-target-directory", "--", str(project), str(clean))
+        require(identity(project) == record["clean_inode"]
+                and project_id(project) == record["project_id"], "Cannot verify trusted project")
+
+    def release(self, n, yes):
+        key = str(n)
+        require(key in self.records, f"Slot {n} is not reserved")
+        record = self.records[key]
+        project = Path(record["project"])
+        name = f"slot-{n}"
+        phase = record["phase"]
+        if phase == "cleanup":
+            self.cleanup(n, record)
+            return
+        exposed = phase in {"starting", "ready", "releasing", "removing"} and record["project_id"]
+        # Before agent access, it is safe to use the original path. After
+        # access, no Workshop call may resolve the guest-writable lock.
+        if exposed:
+            self.transition(record, "releasing")
+            self.seal(record, project)
+        state = status(project, name) if (project / f".workshop/{name}.yaml").is_file() else "off"
+        require(state in {"ready", "waiting", "stopped", "off"},
+                f"Workshop state is {state}; reservation retained, retry after the change finishes")
+        if phase in {"ready", "starting", "releasing"} and state in {"ready", "waiting"}:
+            if not yes:
+                try:
+                    report = workshop(project, "exec", "-w", "/workspace", name, "--",
+                                      "sh", "-ec", GUEST_STATUS)
+                    print("Guest-reported status:")
+                    for line in report.splitlines():
+                        print(f"  {line!r}")
+                    if checkpoint_exists(record["notes"]):
+                        print("  The task has a checkpoint proposal.")
+                except (OSError, SlotError, subprocess.CalledProcessError) as err:
+                    print(f"Could not preview task status: {err}", file=sys.stderr)
+                require(sys.stdin.isatty(), "Release may interrupt the guest; rerun with --yes")
+                if input(f"Remove slot {n}, interrupting any running work? [y/N] ").lower() != "y":
+                    print(f"Slot {n} remains assigned; rerun release when ready.")
+                    return
+
+        if state != "off":
+            # Do not mark an unexposed partial launch as exposed on retry.
+            if exposed:
+                self.transition(record, "removing")
+            elif state == "stopped":
+                # This instance has not run an operator or agent pane.
+                workshop(project, "start", name, capture=False)
+            workshop(project, "remove", name, capture=False)
+            require(status(project, name) == "off", f"Could not verify removal of {name}")
+        self.transition(record, "cleanup")
+        self.cleanup(n, record)
+
+    def cleanup(self, n, record):
+        assignment = Path(record["project"]).parent
+        require(assignment.parent == self.runtime, "Unsafe assignment directory")
+        windows = subprocess.run(
+            ["tmux", "list-windows", "-t", f"={record['session']}", "-F",
+             "#{window_id} #{@workbench_assignment}"],
+            text=True, capture_output=True,
+        )
+        require(
+            windows.returncode == 0 or any(message in windows.stderr for message in
+                                           ("no server running", "can't find session", "no sessions")),
+            f"Cannot check tmux windows: {windows.stderr.strip()}",
+        )
+        for line in windows.stdout.splitlines():
+            window, _, owner = line.partition(" ")
+            if owner == assignment.name:
+                call("tmux", "kill-window", "-t", window)
+        # On Linux shutil uses fd-relative, symlink-safe removal.
+        require(shutil.rmtree.avoids_symlink_attacks, "Safe directory removal is not available")
+        if assignment.exists():
+            shutil.rmtree(assignment)
+        del self.records[str(n)]
+        self.persist()
+        print(f"Released slot {n}; checkout and notes retained.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.local.toml")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="show controller reservations (no guest reads)")
+    assign = commands.add_parser("assign", help="launch a fresh Workshop for a task")
+    assign.add_argument("slot", type=int)
+    assign.add_argument("checkout")
+    assign.add_argument("notes")
+    assign.add_argument("--shell", action="store_true", help="open a guest shell without connecting a secret")
+    release = commands.add_parser("release", help="remove a Workshop while keeping task files")
+    release.add_argument("slot", type=int)
+    release.add_argument("--yes", action="store_true", help="confirm if work is still running")
+    args = parser.parse_args()
+    try:
+        with args.config.open("rb") as file:
+            config = tomllib.load(file)
+        runtime = absolute(config["workbench"]["runtime_root"]).resolve()
+        require(not overlaps(runtime, ROOT), "runtime_root must be outside the controller repository")
+        with locked(runtime):
+            file = runtime / "assignments.json"
+            records = json.loads(file.read_text()) if file.exists() else {}
+            controller = Controller(config, runtime, records)
+            if args.command == "list":
+                controller.list()
+            elif args.command == "assign":
+                controller.assign(args.slot, args.checkout, args.notes, args.shell)
+            else:
+                controller.release(args.slot, args.yes)
+    except (OSError, SlotError, ValueError, KeyError, TypeError, yaml.YAMLError,
+            subprocess.CalledProcessError) as err:
+        print(f"slots: {err}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nslots: interrupted; any persisted reservation was retained", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

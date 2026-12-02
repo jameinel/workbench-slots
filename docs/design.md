@@ -74,13 +74,12 @@ tmux or controller sockets into a Workshop.
 
 A host lock in the controller's private state directory serializes changes
 to assignments. Persist each transition before acting:
-`free` → `launching` → `mounting` → `ready` → `releasing` → `removing`
-→ `free`. An interrupted launch or mount retains its reservation until
-recovery verifies the actual instance and mount sources. Do not start
-Copilot after a partial assignment. If removal fails but the old guest
-is confirmed stopped, retain a separate cleanup record and allow a fresh
-assignment. If the guest may still be running, retain the reservations
-and block reassignment.
+`free` → `launching` → `mounting` → `starting` → `ready` → `releasing`
+→ `removing` → `cleanup` → `free`. An interrupted launch or mount retains
+its reservation. Retry `release` to retire the partial assignment after
+any pending Workshop change finishes; the controller does not resume a
+partial assignment. A failed removal retains the reservation until it can
+verify that the Workshop is gone, even if it is reported stopped.
 
 Teardown uses the atomic directory exchange tested in
 [the pilot](pilot.md): replace the guest-used runtime at the same path
@@ -165,8 +164,8 @@ publication, leave the notes uncommitted until that step completes.
 
 ## Copilot usage
 
-Start the authenticated pilot with `--max-ai-credits 30`. The controller
-should support a per-project starting limit of at least 30 credits. It
+The controller defaults to `--max-ai-credits 300`. The per-project
+`max_ai_credits` override must be at least 30 credits. This
 is a soft session cap shared by subagents, not an account or task budget:
 one response can overshoot, and `/clear` resets usage while keeping the
 limit. The operator can raise the limit from the slot window. A fresh
