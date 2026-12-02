@@ -124,6 +124,25 @@ timings, comparable to the 29-second restore handoff. Prefer retaining a
 Workshop for an active task and creating a fresh one when the numbered
 slot changes tasks, rather than relying on SDK restore for isolation.
 
+## Teardown after guest edits
+
+On Workshop 0.9.9, a disposable guest edited its definition and setup
+hook and replaced its `.workshop.lock` with the valid ID of another
+disposable project that had a Workshop with the same name.
+The host exchanged the runtime directory with a clean sibling containing
+trusted templates and the retiring project's original, host-saved ID.
+A guest write after the exchange still went to the moved-aside
+directory, not the clean replacement.
+
+Calling `workshop remove` directly against the clean path removed the
+intended Workshop. The task log showed mount disconnections, stop, and
+removal, with no setup hooks. The unrelated Workshop still responded,
+and the remounted task notes survived. In a separate attempt,
+`stop` followed by `remove` failed: the internal Copilot config mount
+could not be disconnected because the instance was not running.
+Let `remove` handle the stop on this version; a failed teardown is
+not a reason to restart an untrusted guest against the clean runtime.
+
 ## Disk footprint
 
 On the pilot host, LXD's ZFS `workshop` pool reported 1.88 GiB used
@@ -133,6 +152,14 @@ in the pool rather than scaling with the idle containers. These
 measurements include cached images, SDKs, and snapshots, but not a
 real project's build caches or databases, or the host checkouts
 mounted into the guests. The pool capacity was 28.58 GiB.
+
+In a separate 12-cycle warm-cache run, each launch used a new project
+directory and ID with the same `slot-1` Workshop name. Each Workshop
+responded to `go version` before removal. Launch took 10–11 seconds and
+removal took 8 seconds each time (rounded). Pool usage read 2.26 GiB
+while each probe was ready and returned to 2.25 GiB after every removal,
+with no cumulative growth at the displayed precision. These were idle
+probes, not repeated builds.
 
 For comparison, a local repository with 43 registered worktrees used
 6.9 GiB for its worktree directory and about 0.56 GiB for shared Git

@@ -57,10 +57,10 @@ tmux or controller sockets into a Workshop.
   stale report is not verification of the assignment.
 - **Assign:** resolve the two existing paths under the allowed checkout
   and planning roots. Reject overlapping reservations and reserve both
-  paths before launch. Give the Workshop a unique name such as `slot-2-17`
-  and record its project ID before giving the agent access. Launch with
-  harmless default mounts, stop, remount the checkout, notes and planning
-  snapshot, then start. Verify the mount sources through Workshop and
+  paths before launch. Use the slot name, such as `slot-2`, in a fresh
+  project, and record its new project ID before giving the agent access.
+  Launch with harmless default mounts, stop, remount the checkout, notes
+  and planning snapshot, then start. Verify the mount sources through Workshop and
   check the checkout inside the guest before launching Copilot. Use a
   host-set title such as `2: example/bootstrap-stack`; disable
   `allow-rename` and `automatic-rename`. Use the host assignment record,
@@ -82,21 +82,23 @@ is confirmed stopped, retain a separate cleanup record and allow a fresh
 assignment. If the guest may still be running, retain the reservations
 and block reassignment.
 
-The proposed teardown uses the atomic directory exchange tested in
+Teardown uses the atomic directory exchange tested in
 [the pilot](pilot.md): replace the guest-used runtime at the same path
 with a clean directory containing trusted templates and the host-saved
 project ID. The running guest's bind mount stays on the moved-aside
-directory. Issue stop and remove against the clean path, never reading
-the old lock or definitions. Before implementing this path, test
-substitution of the lock and an edited hook on a disposable Workshop;
-the exchange has been tested with restore, not with removal.
+directory. Issue `workshop remove` against the clean path while the
+Workshop is still running; let it disconnect mounts and stop the guest.
+On Workshop 0.9.9, explicitly stopping first broke removal with the
+pilot's internal SDK mounts. Do not restart a potentially dirty guest
+against the clean path to work around that failure. Record it for
+cleanup. Never read the old lock or definitions.
 
 Do not use `workshop restore` to hand a slot to another task: the pilot
 observed SDK state surviving restore. A fresh Workshop can reuse cached
 images and SDKs but must not reuse writable guest state or build caches.
-Keep launch and teardown sequential initially. Warm-cache timings are
-enough for this design choice; test repeated launch/remove cycles for
-disk growth before expanding the pilot.
+Keep launch and teardown sequential initially. The pilot saw no growth
+at the pool's displayed precision after 12 warm launch/remove cycles.
+Measure disk use under a representative build separately.
 
 ## Related branches
 

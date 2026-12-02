@@ -20,9 +20,9 @@ The agent can edit, build, test, and prepare local checkpoints or PR
 updates. Signing keys and GitHub write credentials stay on the host. You
 review and approve the specific push, PR edit, or reply before it goes out.
 
-**Status:** single-slot pilot. Fresh launches and task mounts have been
-tested; safe retirement of a guest-modified runtime is still an acceptance
-check. There is no controller or publishing automation yet.
+**Status:** single-slot pilot. Fresh launches, task mounts, and teardown
+after guest edits have been tested manually. There is no controller or
+publishing automation yet.
 
 - [Design and decisions](docs/design.md)
 - [Pilot and acceptance checks](docs/pilot.md)
