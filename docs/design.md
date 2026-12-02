@@ -187,6 +187,17 @@ can read and copy any credential it receives. Verify public PR, review,
 and inline-comment reads without write credentials; defer private reads
 until the public pilot passes. Keep GitHub MCP read-only in development
 sessions.
+
+Prefer Workshop's secret interface for delivery. Store the dedicated
+token in the host keyring. Generate a `system` secret slot from trusted
+host configuration containing only lookup attributes for that one item,
+never its value. Explicitly connect `copilot:github-token` after launch
+and before starting the agent. Do not use guest-edited definitions to
+choose a secret or mount the host keyring socket. If the keyring is
+unavailable, the operator can supply the token to one guest Copilot
+process without saving a login. Disconnecting the plug blocks future
+lookups; it does not revoke the token or erase copies already retrieved.
+
 Per-tool MCP permissions or narrow Git shell rules can reduce prompts, but
 neither replaces credential isolation. Do not expose host management sockets
 or a publishing service to the guest.

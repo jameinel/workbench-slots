@@ -115,6 +115,6 @@ write to that automatically mounted runtime directory survives restore.
 The pilot therefore does not establish a safe handoff between unrelated
 or differently trusted tasks. Before wider use, clear or isolate that
 writable mount without trusting anything the guest left there, and repeat
-the handoff test. The pilot has not tested authenticated Copilot,
-attachment from a separate machine, or controller-level release and
-recovery behavior.
+the handoff test. See the [subsequent pilot findings](../docs/pilot.md)
+for fresh-Workshop teardown and authenticated Copilot testing over SSH.
+Controller-level release and recovery behavior remains untested.

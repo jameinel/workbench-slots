@@ -170,3 +170,19 @@ clone size. Keep only active agent checkouts by default; preserve
 any unpublished commits and uncommitted changes before retiring a
 checkout. Measure pool growth during a representative build before
 choosing a disk budget for active slots.
+
+## SSH and keyring authentication
+
+The operator confirmed SSH access from a laptop and attachment to the
+host tmux session. In a disposable Workshop, a dummy item was retrieved
+through `copilot:github-token` from an SSH shell. A separate Copilot
+launch authenticated with the dedicated fine-grained token passed only
+to that process.
+
+The operator then stored the token in the host keyring with `secret-tool`.
+Copilot authenticated through the connected Workshop plug without a
+manually supplied token. After disconnecting the plug, a fresh Copilot
+process prompted for `/login` rather than falling back to a saved login.
+This tests delivery and withdrawal of lookup access, not repository write
+permissions or token revocation. A reboot or SSH login without an unlocked
+desktop keyring was not tested.
