@@ -1,0 +1,12 @@
+name: slot-1
+base: ubuntu@26.04
+sdks:
+  - name: project-pilot
+  - name: go
+    channel: 1.26/stable
+  - name: copilot
+connections:
+  - plug: go:mod-cache
+    slot: pilot:go-mod-cache
+  - plug: copilot:copilot-config
+    slot: pilot:copilot-config

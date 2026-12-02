@@ -1,0 +1,23 @@
+name: pilot
+plugs:
+  workspace:
+    interface: mount
+    workshop-target: /workspace
+    uid: 1000
+    gid: 1000
+  notes:
+    interface: mount
+    workshop-target: /notes
+    uid: 1000
+    gid: 1000
+  planning:
+    interface: mount
+    workshop-target: /planning
+    read-only: true
+slots:
+  go-mod-cache:
+    interface: mount
+    workshop-source: /home/workshop/.workbench-pilot/go-mod-cache
+  copilot-config:
+    interface: mount
+    workshop-source: /home/workshop/.workbench-pilot/copilot-config
