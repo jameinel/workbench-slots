@@ -51,12 +51,22 @@ tmux session. Check duplicate task and checkout rejection, compare cache
 reuse and resource use, and verify that releasing one slot does not affect
 the others.
 
-## Open: use Workshop's default working directory
+## Working directory experiment
 
-The pilot uses `/workspace` for the remountable checkout. Workshop defaults
-to `/project`, but on the tested version that path is the fixed, writable
-runtime project mount, and its contents survive restore. Prefer `/project`
-as the agent's working directory if the next experiment can make it show
-only the assigned checkout, with no guest-writable runtime definitions
-or files left over from the previous task. Verify that property across
-restore and reassignment before changing the default.
+Tested on Workshop 0.9.9 with two disposable Ubuntu 26.04 LXD Workshops.
+Each had a `mount` plug called `checkout`; only its `workshop-target`
+differed. Two nonempty host directories had distinct `identity` files
+to show which source was visible.
+
+| Checkout target | Observed behavior |
+| --- | --- |
+| `/project` | Workshop accepted the target and launched, but `findmnt` showed two mounts at the same path. At launch the plug's empty default source was visible. After stop, remount to a nonempty checkout, and start, the automatic runtime project mount hid the checkout. This happened with both checkout sources, even though `workshop remount` reported success. The default working directory exposed `.workshop` rather than the assigned files. |
+| `/workshop` | With `workshop exec -w /workshop`, the assigned files were visible and writes reached the assigned host directory. Restore, stop, remount, and start switched to the second source without carrying over the first checkout's marker. The separate automatic `/project` mount stayed writable, and a marker written there survived restore. |
+
+**Decision:** Use an explicit checkout mount and working directory.
+Keep `/workspace`, the existing pilot path; `/workshop` also works but
+has no demonstrated advantage. Do not mount the checkout at `/project`
+in a reusable slot on the tested version. If Workshop adds a supported
+way to replace its automatic mount, retest before adopting the default
+path. The writable runtime mount still needs to be isolated or cleared
+before reusing a slot across trust boundaries.
