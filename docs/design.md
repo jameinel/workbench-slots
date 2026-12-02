@@ -2,12 +2,12 @@
 
 ## What stays put
 
-- **A slot** has a numbered Workshop, its installed toolchain and build
-  tools, and a window in a single host tmux session. Start with one slot
-  and expand to four. Window `0: coordinator` runs a regular host shell;
-  windows `1` through `4` are for Workshop slots. Reach the host over
-  an existing private SSH route and attach to the same tmux session used
-  locally.
+- **A slot** is a numbered window in a single host tmux session. The
+  Workshop lives for one assignment, not for the lifetime of the slot.
+  Start with one slot and expand to four. Window `0: coordinator` runs
+  a regular host shell; windows `1` through `4` are for Workshop slots.
+  Reach the host over an existing private SSH route and attach to the
+  same tmux session used locally.
 - **A checkout** is standalone and named for a branch or a stack. Its host
   path remains a useful review cue: the controller swaps checkouts instead
   of switching an existing checkout to an unrelated task. Host worktrees
@@ -17,13 +17,14 @@
   It keeps the same directory through pauses, reassignment, and handoff.
   There are no separate planning branches to reconcile.
 
-Each Workshop gets a minimal runtime project root, separate from the
-controller and from other slots. Workshop mounts its project root
-read/write: do not use the outer repository, source checkout parent, central
-planning checkout, or their common ancestor as that root. Keep the trusted
-templates and assignment state outside it. Treat anything generated into
-the runtime project root as guest-writable; the host must not execute it or
-reuse changed definitions as trusted configuration.
+Generate a new, minimal runtime project from trusted templates for each
+assignment, outside the controller repository and separate from the
+checkouts, planning repo, and other slots. Workshop mounts that directory
+read/write at `/project`; treat everything in it as guest-writable once
+the Workshop starts. Always pass an explicit `-p` to Workshop. Do not
+launch or refresh from a directory a guest has used. Keep trusted
+templates, the assigned Workshop name, and the original project ID in
+host-only storage.
 
 | Guest path | Access | Source |
 | --- | --- | --- |
@@ -38,6 +39,8 @@ are not synced live. The coordinator owns shared plans and reservations.
 Enforce one active writer per notes directory and per code checkout.
 Agents working in other slots should have neither a writable mount of those
 notes nor a mount of the central planning Git metadata.
+Host listing, release checks, and snapshot preparation must not follow
+symlinks out of guest-writable mounts.
 
 ## Host controller
 
@@ -54,33 +57,46 @@ tmux or controller sockets into a Workshop.
   stale report is not verification of the assignment.
 - **Assign:** resolve the two existing paths under the allowed checkout
   and planning roots. Reject overlapping reservations and reserve both
-  paths before changing mounts. Verify the mount sources through
-  Workshop, then check the checkout inside the guest before launching
-  Copilot. Use a host-set title such as `2: example/bootstrap-stack`;
-  disable `allow-rename` and `automatic-rename` for slot windows. Use the
-  controller's assignment record, not terminal output, when reviewing.
+  paths before launch. Give the Workshop a unique name such as `slot-2-17`
+  and record its project ID before giving the agent access. Launch with
+  harmless default mounts, stop, remount the checkout, notes and planning
+  snapshot, then start. Verify the mount sources through Workshop and
+  check the checkout inside the guest before launching Copilot. Use a
+  host-set title such as `2: example/bootstrap-stack`; disable
+  `allow-rename` and `automatic-rename`. Use the host assignment record,
+  not terminal output, when reviewing.
 - **Release:** show guest-reported code status and whether a checkpoint
   proposal is pending. Require the agent to stop or ask for explicit
-  confirmation before interrupting it. Stop the Workshop before releasing
-  the reservation. Leave the checkout and central notes intact.
+  confirmation before interrupting it. Leave the checkout and central
+  notes intact. If retiring the checkout as well, export unpublished
+  commits from within the guest before teardown and preserve uncommitted
+  files separately; a Git bundle does not contain them.
 
 A host lock in the controller's private state directory serializes changes
-to assignments. Persist the transition before changing Workshop state:
-`free` → `assigning` → `ready` → `releasing` → `free`. An interrupted
-assignment or release retains its reservation. Recovery checks the actual
-Workshop state and mount sources, stops the guest if needed, and either
-completes the intended transition or returns to a verified free state.
-Never report `ready` or start Copilot after a partial mount swap.
+to assignments. Persist each transition before acting:
+`free` → `launching` → `mounting` → `ready` → `releasing` → `removing`
+→ `free`. An interrupted launch or mount retains its reservation until
+recovery verifies the actual instance and mount sources. Do not start
+Copilot after a partial assignment. If removal fails but the old guest
+is confirmed stopped, retain a separate cleanup record and allow a fresh
+assignment. If the guest may still be running, retain the reservations
+and block reassignment.
 
-On cross-task reassignment, restore the Workshop's trusted post-provisioning
-baseline. `workshop restore` requires a ready Workshop and resets remounts
-to their defaults, so restore **before** attaching the next task's mounts.
-Use inactive defaults that do not expose another task, and stop the Workshop
-before remounting an existing nonempty source. Reattach and verify the
-mounts before starting Copilot again. Guest home state, Copilot sessions,
-shell state, and temporary files should not cross that boundary. Do not
-keep a writable cross-task cache in the pilot. Measure the complete path
-before deciding whether further cache reuse is warranted.
+The proposed teardown uses the atomic directory exchange tested in
+[the pilot](pilot.md): replace the guest-used runtime at the same path
+with a clean directory containing trusted templates and the host-saved
+project ID. The running guest's bind mount stays on the moved-aside
+directory. Issue stop and remove against the clean path, never reading
+the old lock or definitions. Before implementing this path, test
+substitution of the lock and an edited hook on a disposable Workshop;
+the exchange has been tested with restore, not with removal.
+
+Do not use `workshop restore` to hand a slot to another task: the pilot
+observed SDK state surviving restore. A fresh Workshop can reuse cached
+images and SDKs but must not reuse writable guest state or build caches.
+Keep launch and teardown sequential initially. Warm-cache timings are
+enough for this design choice; test repeated launch/remove cycles for
+disk growth before expanding the pilot.
 
 ## Related branches
 
@@ -90,7 +106,7 @@ and one notes directory. Branch names do not determine the mount paths;
 there is no task registry. The agent can switch branches, restack,
 resolve conflicts, and test inside that one slot without host involvement
 between layers. A branch switch within the same checkout and task does not
-trigger a restore. If a second agent needs the same stack, give it a
+replace the Workshop. If a second agent needs the same stack, give it a
 read-only snapshot rather than a second writable mount.
 
 For review, the guest can produce one bundle containing the proposed
@@ -144,6 +160,21 @@ review a host-owned snapshot, and commit only those reviewed bytes and
 paths, never the whole planning index. The proposal itself stays out of
 Git. Where the planning workflow ties a checkpoint to approved
 publication, leave the notes uncommitted until that step completes.
+
+## Copilot usage
+
+Start the authenticated pilot with `--max-ai-credits 30`. The controller
+should support a per-project starting limit of at least 30 credits. It
+is a soft session cap shared by subagents, not an account or task budget:
+one response can overshoot, and `/clear` resets usage while keeping the
+limit. The operator can raise the limit from the slot window. A fresh
+guest resumes from the checkout and notes, not an earlier Copilot session.
+
+Record reported usage in `/notes/status.md` alongside test results. If
+raw session reports are kept under `/notes/.usage/`, exclude them from
+planning commits. Mark a missing report as missing, not zero. Treat
+these numbers as guest-reported; use GitHub billing for an enforced
+spending limit.
 
 ## GitHub and approval
 

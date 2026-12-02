@@ -70,3 +70,76 @@ in a reusable slot on the tested version. If Workshop adds a supported
 way to replace its automatic mount, retest before adopting the default
 path. The writable runtime mount still needs to be isolated or cleared
 before reusing a slot across trust boundaries.
+
+## Runtime project replacement
+
+Tested on Workshop 0.9.9 with a disposable slot outside the controller
+repository and the same Go and Copilot SDKs as the first pilot.
+
+1. Before assigning task A, saved the registered project ID outside
+   `/project`. Prepared a sibling directory on the same filesystem with
+   trusted templates and a lock file copied from that saved ID.
+2. From task A, added harmless markers to `/project` and guest home,
+   changed the runtime definition and setup hook, replaced the lock file
+   contents, and set `go env -w GOFLAGS=-trimpath`.
+3. Atomically exchanged the runtime directory and its clean sibling
+   with `mv --exchange --no-copy --no-target-directory`. The running
+   guest still saw the old directory through its existing bind mount.
+   A write after the exchange reached only the old directory. The host
+   found the clean templates and saved ID at the original runtime path
+   without reading the guest-modified lock.
+4. Ran `workshop restore` against the original path. It recognized the
+   same project, mounted the clean directory, and cleared the runtime
+   and guest home markers. Then stopped, remounted the task B checkout,
+   notes, and read-only planning view, and started again. Copilot
+   reported its version and `go test ./...` passed. Restore took about
+   17 seconds; restore through the task B smoke test took about 29.
+
+**Result:** Replacing `/project` retained the Workshop without carrying
+over its guest-edited runtime files or trusting its lock file. The
+exchange happened while the guest was still ready because restore
+requires that state. It did not restart the old guest against the clean
+directory.
+
+**Cross-task reuse still does not pass.** Task B inherited `GOFLAGS`.
+Workshop's restore runs SDK save-state and restore-state hooks; keeping the
+Go module cache inside the guest did not prevent that separate state
+transfer. Before relying on restore for isolation, test a toolchain
+configuration that does not carry guest-written SDK state forward, or
+recreate the Workshop for each assignment. Do not treat successful
+runtime replacement alone as a clean handoff.
+
+## Fresh Workshop comparison
+
+With the same definition in a new project and the base image and SDKs
+already cached on this host, Workshop 0.9.9 launched in about **10 seconds**.
+Launch, mounting the task, starting, and passing the Go smoke test took
+**22 seconds** total. Removal took another **8 seconds**. The fresh guest
+had the expected Go and Copilot tool versions and did not inherit
+`GOFLAGS` from the earlier task.
+
+These are single-run, warm-cache timings. Creating the next Workshop
+after removing the old one would take about **30 seconds** at those
+timings, comparable to the 29-second restore handoff. Prefer retaining a
+Workshop for an active task and creating a fresh one when the numbered
+slot changes tasks, rather than relying on SDK restore for isolation.
+
+## Disk footprint
+
+On the pilot host, LXD's ZFS `workshop` pool reported 1.88 GiB used
+with one idle slot and 2.26 GiB with four. After removing the three
+new slots it still reported 2.25 GiB. Most of the growth persisted
+in the pool rather than scaling with the idle containers. These
+measurements include cached images, SDKs, and snapshots, but not a
+real project's build caches or databases, or the host checkouts
+mounted into the guests. The pool capacity was 28.58 GiB.
+
+For comparison, a local repository with 43 registered worktrees used
+6.9 GiB for its worktree directory and about 0.56 GiB for shared Git
+objects. Giving 30 standalone checkouts independent copies of a
+similarly sized object store would add roughly 17 GiB for Git objects
+alone, before checked-out files. This is an estimate, not a measured
+clone size. Keep only active agent checkouts by default; preserve
+any unpublished commits and uncommitted changes before retiring a
+checkout. Measure pool growth during a representative build before
+choosing a disk budget for active slots.
