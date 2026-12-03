@@ -1,6 +1,6 @@
 # Workbench Slots
 
-Workbench Slots is a proposed host-side tool for managing parallel coding
+Workbench Slots is a host-side tool for managing parallel coding
 agents across a backlog of Git branches. If you have 40 branches in flight
 but only want four agents running, you use four numbered slots. Assign a
 checkout and its notes to a free slot, then release the slot without losing
@@ -24,7 +24,7 @@ review and approve the specific push, PR edit, or reply before it goes out.
 with one slot and disposable data. Publishing remains manual.
 
 - [Design and decisions](docs/design.md)
-- [Operator workflow: credentials, branch breakout, resuming, and closeout](docs/workflow.md)
+- [Using Workbench Slots: start, work on, review, pause, and finish tasks](docs/workflow.md)
 - [Pilot and acceptance checks](docs/pilot.md)
 - [Manual pilot setup](pilot/README.md)
 - [Illustrative local configuration](config.example.toml)
@@ -56,9 +56,13 @@ tmux attach -t workbench
 Use `assign ... --shell` to test without connecting a credential or to
 enter a token manually. Copilot launched by the controller starts with
 a soft limit of 300 AI credits unless overridden in the project config.
-`list` shows controller reservations, not live guest health. `release`
+`list` shows the latest saved controller state without waiting for an
+assignment or release to finish. It does not check live guest health. `release`
 asks before interrupting an active assignment; use `--yes` for explicit
 noninteractive confirmation. It leaves the checkout and notes intact.
 If assignment or release is interrupted, retry `release` before assigning
-the slot again. Do not run Workshop manually against an agent-used
-runtime directory.
+the slot again. If a stopped Workshop cannot be removed, the reservation
+remains held; do not restart it or run Workshop manually against an
+agent-used runtime directory. After verified removal, undeletable runtime
+leftovers are moved to a private quarantine and reported for manual
+cleanup. Checkout and notes files are never removed by release.

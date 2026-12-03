@@ -78,18 +78,29 @@ def save(path, data):
             tmp.unlink(missing_ok=True)
 
 
-@contextmanager
-def locked(runtime):
-    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+def validate_runtime(runtime):
     require(directory(str(runtime)) == runtime, "Invalid runtime directory")
     mode = runtime.stat()
     require(
         mode.st_uid == os.getuid() and stat.S_IMODE(mode.st_mode) == 0o700,
         f"Runtime directory must be owned by you and mode 0700: {runtime}",
     )
+
+
+@contextmanager
+def locked(runtime):
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    validate_runtime(runtime)
     with (runtime / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def load_records(runtime):
+    try:
+        return json.loads((runtime / "assignments.json").read_text())
+    except FileNotFoundError:
+        return {}
 
 
 def identity(path):
@@ -221,7 +232,11 @@ class Controller:
             print(f"{n}\t{record['phase']}\t{record['project_id'] or '?'} / {record['session']}:{n}")
             print(f"  checkout: {record['checkout']!r}\n  notes:    {record['notes']!r}")
             print(f"  runtime:  {record['project']!r}")
-            if record.get("branch"):
+            if record.get("commit"):
+                print(f"  commit at assignment (guest-reported): {record['commit']!r}")
+            if record.get("detached"):
+                print("  branch at assignment (guest-reported): detached")
+            elif record.get("branch"):
                 print(f"  branch at assignment (guest-reported): {record['branch']!r}")
 
     def assign(self, n, checkout_arg, notes_arg, shell):
@@ -282,14 +297,28 @@ class Controller:
         paths = {"workspace": checkout, "notes": notes, "planning": planning_copy}
         for plug, path in paths.items():
             workshop(project, "remount", f"{name}/pilot:{plug}", str(path))
+        # A failed start may still have exposed the mounted checkout.
+        self.transition(record, "sealing")
         workshop(project, "start", name, capture=False)
+        self.seal(record, project)
         verify_mounts(project, name, paths)
-        record["branch"] = workshop(
+        head = workshop(
             project, "exec", "-w", "/workspace", name, "--", "sh", "-ec",
             'test "$(git rev-parse --absolute-git-dir)" = /workspace/.git; '
             'test "$(git rev-parse --path-format=absolute --git-common-dir)" = /workspace/.git; '
-            'git symbolic-ref --short HEAD',
-        ).strip()
+            'git rev-parse --verify "HEAD^{commit}"; '
+            'if branch=$(git symbolic-ref --quiet --short HEAD); then '
+            'printf "branch %s\\n" "$branch"; '
+            'else code=$?; test "$code" -eq 1; printf "detached\\n"; fi',
+        ).splitlines()
+        require(len(head) == 2 and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head[0])
+                and (head[1] == "detached" or head[1].startswith("branch ") and head[1][7:]),
+                "Invalid guest-reported checkout HEAD")
+        record["commit"] = head[0]
+        record["detached"] = head[1] == "detached"
+        if not record["detached"]:
+            record["branch"] = head[1][7:]
+        self.persist()
         if self.secret and not shell:
             workshop(project, "connect", f"{name}/copilot:github-token", f"{name}/system:copilot-token")
             workshop(project, "exec", "-w", "/workspace", name, "--", "sh", "-ec",
@@ -339,7 +368,7 @@ class Controller:
         if phase == "cleanup":
             self.cleanup(n, record)
             return
-        exposed = phase in {"starting", "ready", "releasing", "removing"} and record["project_id"]
+        exposed = phase in {"sealing", "starting", "ready", "releasing", "removing"} and record["project_id"]
         # Before agent access, it is safe to use the original path. After
         # access, no Workshop call may resolve the guest-writable lock.
         if exposed:
@@ -348,7 +377,7 @@ class Controller:
         state = status(project, name) if (project / f".workshop/{name}.yaml").is_file() else "off"
         require(state in {"ready", "waiting", "stopped", "off"},
                 f"Workshop state is {state}; reservation retained, retry after the change finishes")
-        if phase in {"ready", "starting", "releasing"} and state in {"ready", "waiting"}:
+        if phase in {"sealing", "ready", "starting", "releasing"} and state in {"ready", "waiting"}:
             if not yes:
                 try:
                     report = workshop(project, "exec", "-w", "/workspace", name, "--",
@@ -372,7 +401,15 @@ class Controller:
             elif state == "stopped":
                 # This instance has not run an operator or agent pane.
                 workshop(project, "start", name, capture=False)
-            workshop(project, "remove", name, capture=False)
+            try:
+                workshop(project, "remove", name, capture=False)
+            except subprocess.CalledProcessError as err:
+                if exposed and state == "stopped":
+                    raise SlotError(
+                        f"Cannot remove stopped {name}: {err}. Reservation retained; "
+                        "do not restart the guest against the clean project"
+                    ) from err
+                raise
             require(status(project, name) == "off", f"Could not verify removal of {name}")
         self.transition(record, "cleanup")
         self.cleanup(n, record)
@@ -396,8 +433,41 @@ class Controller:
                 call("tmux", "kill-window", "-t", window)
         # On Linux shutil uses fd-relative, symlink-safe removal.
         require(shutil.rmtree.avoids_symlink_attacks, "Safe directory removal is not available")
-        if assignment.exists():
-            shutil.rmtree(assignment)
+        quarantine = self.runtime / "quarantine"
+        if record.get("quarantine"):
+            require(record["quarantine"] == str(quarantine / assignment.name),
+                    "Unsafe quarantine path")
+        else:
+            try:
+                identity(assignment)
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    shutil.rmtree(assignment)
+                except OSError as err:
+                    print(f"Could not remove assignment directory: {err}", file=sys.stderr)
+                    record["quarantine"] = str(quarantine / assignment.name)
+                    self.persist()
+        if record.get("quarantine"):
+            quarantine.mkdir(mode=0o700, exist_ok=True)
+            validate_runtime(quarantine)
+            target = Path(record["quarantine"])
+            try:
+                identity(assignment)
+            except FileNotFoundError:
+                identity(target)
+            else:
+                require(not target.exists() and not target.is_symlink(),
+                        f"Quarantine destination already exists: {target}")
+                os.rename(assignment, target)
+            for path in (quarantine, self.runtime):
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            print(f"Assignment leftovers quarantined at {str(target)!r}; operator cleanup required.")
         del self.records[str(n)]
         self.persist()
         print(f"Released slot {n}; checkout and notes retained.")
@@ -422,16 +492,19 @@ def main():
             config = tomllib.load(file)
         runtime = absolute(config["workbench"]["runtime_root"]).resolve()
         require(not overlaps(runtime, ROOT), "runtime_root must be outside the controller repository")
-        with locked(runtime):
-            file = runtime / "assignments.json"
-            records = json.loads(file.read_text()) if file.exists() else {}
-            controller = Controller(config, runtime, records)
-            if args.command == "list":
-                controller.list()
-            elif args.command == "assign":
-                controller.assign(args.slot, args.checkout, args.notes, args.shell)
-            else:
-                controller.release(args.slot, args.yes)
+        if args.command == "list":
+            records = {}
+            if runtime.exists():
+                validate_runtime(runtime)
+                records = load_records(runtime)
+            Controller(config, runtime, records).list()
+        else:
+            with locked(runtime):
+                controller = Controller(config, runtime, load_records(runtime))
+                if args.command == "assign":
+                    controller.assign(args.slot, args.checkout, args.notes, args.shell)
+                else:
+                    controller.release(args.slot, args.yes)
     except (OSError, SlotError, ValueError, KeyError, TypeError, yaml.YAMLError,
             subprocess.CalledProcessError) as err:
         print(f"slots: {err}", file=sys.stderr)

@@ -2,3 +2,5 @@
 /state/
 /runtime/
 /.env
+__pycache__/
+/feedback.md

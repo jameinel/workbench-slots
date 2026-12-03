@@ -117,4 +117,5 @@ or differently trusted tasks. Before wider use, clear or isolate that
 writable mount without trusting anything the guest left there, and repeat
 the handoff test. See the [subsequent pilot findings](../docs/pilot.md)
 for fresh-Workshop teardown and authenticated Copilot testing over SSH.
-Controller-level release and recovery behavior remains untested.
+Controller recovery checks and remaining limitations are recorded in the
+[pilot findings](../docs/pilot.md#controller-recovery-findings).

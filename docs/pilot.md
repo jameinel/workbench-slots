@@ -143,6 +143,46 @@ could not be disconnected because the instance was not running.
 Let `remove` handle the stop on this version; a failed teardown is
 not a reason to restart an untrusted guest against the clean runtime.
 
+### What a restart rebinds
+
+On Workshop 0.9.9, a running probe retained its old `/project` bind
+mount after the host exchanged the runtime directories. Both `workshop
+info` and `workshop exec` worked against the clean host path, and a
+guest write reached only the old directory.
+
+After an explicit `workshop stop` and `workshop start`, the guest saw
+the clean directory at `/project`; the old marker disappeared, and a
+new guest write landed in the clean directory. A second exchange from
+pristine templates allowed direct removal. No host reboot was tested.
+
+An exchange protects the host path only while the original bind mount
+stays in place. Do not treat a previously exchanged runtime as trusted
+after a guest restart or an uncertain lifecycle transition. Respawning
+only Copilot in a continuously running Workshop is a separate case.
+
+### Controller recovery findings
+
+- **Early runtime exchange:** a disposable detached checkout assigned
+  successfully with the exchange immediately after the final start. Mount
+  verification and the guest Go smoke test passed; a guest write to
+  `/project` appeared only in the moved-aside runtime. Release removed
+  the Workshop and freed the slot.
+- **Detached HEAD:** a disposable detached checkout assigned successfully;
+  `list` showed `detached` and the guest-reported commit. A guest Go
+  smoke test passed.
+- **Guest-root files:** the guest created a root-owned mode-0700 directory
+  in `/project` and root-owned markers in `/workspace` and `/notes`.
+  Release removed the Workshop, quarantined the undeletable runtime
+  remainder, freed the slot, and left both task markers intact. Notes
+  review and its ownership checks are not yet implemented.
+- **Stopped instances:** on a separate, never-exposed disposable Workshop,
+  both `disconnect` of `copilot:copilot-config` and `remove` failed with
+  `Instance is not running` after `stop`. The trusted probe was restarted
+  only for cleanup, then removed and verified off. That is not a recovery
+  procedure for an exposed guest. Fault-injection tests verify that
+  failed or uncertain removal retains the reservation. See
+  [recovery limitations](design.md#recovery-limitations).
+
 ## Disk footprint
 
 On the pilot host, LXD's ZFS `workshop` pool reported 1.88 GiB used

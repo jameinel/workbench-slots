@@ -17,6 +17,12 @@
   It keeps the same directory through pauses, reassignment, and handoff.
   There are no separate planning branches to reconcile.
 
+Each Workshop has one assigned checkout and task notes directory, plus its
+own Copilot home. The checkout normally represents one branch, but can
+contain a related stack or be in a detached state. The checkout and notes
+outlive the Workshop; its Copilot home belongs to that Workshop and is
+not the authoritative task record.
+
 Generate a new, minimal runtime project from trusted templates for each
 assignment, outside the controller repository and separate from the
 checkouts, planning repo, and other slots. Workshop mounts that directory
@@ -74,30 +80,58 @@ tmux or controller sockets into a Workshop.
 
 A host lock in the controller's private state directory serializes changes
 to assignments. Persist each transition before acting:
-`free` → `launching` → `mounting` → `starting` → `ready` → `releasing`
-→ `removing` → `cleanup` → `free`. An interrupted launch or mount retains
+`free` → `launching` → `mounting` → `sealing` → `starting` → `ready`
+→ `releasing` → `removing` → `cleanup` → `free`. An interrupted launch or mount retains
 its reservation. Retry `release` to retire the partial assignment after
 any pending Workshop change finishes; the controller does not resume a
 partial assignment. A failed removal retains the reservation until it can
 verify that the Workshop is gone, even if it is reported stopped.
 
-Teardown uses the atomic directory exchange tested in
-[the pilot](pilot.md): replace the guest-used runtime at the same path
-with a clean directory containing trusted templates and the host-saved
-project ID. The running guest's bind mount stays on the moved-aside
-directory. Issue `workshop remove` against the clean path while the
-Workshop is still running; let it disconnect mounts and stop the guest.
+After the final start, and before inspecting the checkout or starting
+an agent, use the atomic directory exchange tested in [the pilot](pilot.md):
+replace the guest-used runtime at the same path with a clean directory
+containing trusted templates and the host-saved project ID. Persist the
+`sealing` phase before starting, since even an interrupted start may have
+exposed the mounted checkout. The running guest's bind mount stays on the
+moved-aside directory. On release, verify the clean directory and issue
+`workshop remove` against it while the Workshop is still running; let it
+disconnect mounts and stop the guest.
 On Workshop 0.9.9, explicitly stopping first broke removal with the
 pilot's internal SDK mounts. Do not restart a potentially dirty guest
-against the clean path to work around that failure. Record it for
-cleanup. Never read the old lock or definitions.
+against the clean path: the restart probe showed that `/project` rebinds
+to that path and becomes guest-writable again. Never read the old lock
+or definitions.
+
+### Recovery limitations
+
+- **Stopped Workshop:** keep the reservation if removal cannot be
+  verified. Workshop 0.9.9 fails to disconnect internal SDK mounts from
+  a stopped instance, including through `workshop disconnect`; no safe,
+  supported recovery has been established. Do not restart the old guest
+  against the clean project or force-delete its LXD instance. Reassignment
+  remains blocked until removal can be verified. Host reboot behavior has
+  not been tested; this problem has not been reported upstream.
+- **Guest-root leftovers:** once Workshop removal is verified, an
+  undeletable assignment directory is moved to private host-managed
+  quarantine without following symlinks. The path is reported for
+  operator cleanup and the reservation is cleared only after the move
+  succeeds. Release never invokes host `sudo` or alters task mounts.
+  Host notes review is not yet implemented; it must flag and reject
+  files or directories not owned by the operator, alongside symlinks
+  and Git control files.
+- **Detached HEAD:** assignment records the guest-reported commit ID
+  and `slots list` reports `detached`. The controller does not switch
+  refs or change an in-progress rebase or bisect.
 
 Do not use `workshop restore` to hand a slot to another task: the pilot
 observed SDK state surviving restore. A fresh Workshop can reuse cached
-images and SDKs but must not reuse writable guest state or build caches.
-Keep launch and teardown sequential initially. The pilot saw no growth
-at the pool's displayed precision after 12 warm launch/remove cycles.
-Measure disk use under a representative build separately.
+images and SDKs. Dedicated dependency and build caches may also be shared
+between Workshops; they are disposable and should be easy to clear when
+stale or corrupt. Shared build caches are a design goal, not yet
+implemented by the pilot. Keep launch and teardown sequential initially.
+The pilot saw no growth at the pool's displayed precision after 12 warm
+launch/remove cycles. Measure disk use under a representative build
+separately.
 
 ## Related branches
 
@@ -163,6 +197,16 @@ Git. Where the planning workflow ties a checkpoint to approved
 publication, leave the notes uncommitted until that step completes.
 
 ## Copilot usage
+
+Give each Workshop its own Copilot home instead of mounting the host's
+personal `~/.copilot` or sharing one writable Copilot home across slots.
+Seed it with selected personal instructions when needed, preserving the
+Workshop instructions supplied by the Copilot SDK. Use the separate
+restricted token described below. Session history and settings in this
+home are per Workshop; a new assignment starts with a new home. The
+pilot currently uses a guest-local home via an internal mount; seeding
+instructions and the eventual storage and cleanup mechanism still need
+implementation and verification.
 
 The controller defaults to `--max-ai-credits 300`. The per-project
 `max_ai_credits` override must be at least 30 credits. This
