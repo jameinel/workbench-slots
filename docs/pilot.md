@@ -182,6 +182,31 @@ only Copilot in a continuously running Workshop is a separate case.
   procedure for an exposed guest. Fault-injection tests verify that
   failed or uncertain removal retains the reservation. See
   [recovery limitations](design.md#recovery-limitations).
+- **Guest privileges:** a fresh disposable assignment on Workshop 0.9.9
+  launched with sudo restricted to the `workshop` user and group. Removing
+  sudo entirely broke the Copilot `setup-project` hook because Workshop
+  itself invokes it through sudo. With the self-only rule, the guest had
+  no `sudo`, `lxd`, or `adm` membership, root sudo and an apt install
+  failed, and its writes to `/workspace`, `/notes`, and `/project` were
+  owned by uid 1000 in the guest. The Go smoke test and `copilot --version`
+  passed; an authenticated Copilot session was not tested. Release
+  removed the Workshop without quarantine.
+
+### Next steps
+
+- Test an authenticated Copilot session with the restricted guest and
+  confirm the dedicated token cannot write to repositories.
+- Provide selected personal instructions to each Workshop without
+  replacing the SDK's Workshop instructions. Decide how to retain or
+  inspect the per-Workshop Copilot home before release.
+- Add slot respawn, usage reports, and silence monitoring; implement
+  host-side notes review and test the review and signing handoff.
+- Test four simultaneous slots and measure disk use during a
+  representative build. Test keyring access after reboot or over SSH
+  without an unlocked desktop session.
+- Shared dependency and build caches remain a design goal. An apt cache
+  is deferred. Keep the existing stopped-Workshop workaround; a cleanup
+  bug has been filed.
 
 ## Disk footprint
 

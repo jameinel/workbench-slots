@@ -184,7 +184,8 @@ over unpublished commits or uncommitted changes.
 | `assign` failed partway | Run `./slots release <n>` to clean up, then assign again. |
 | `release` was interrupted or failed | Run it again; each step can be retried. |
 | `release` says a stopped Workshop can't be removed | The slot stays reserved. Don't restart it or run `workshop` by hand against its runtime directory. Note the error and investigate. |
-| `release` reports quarantined leftovers | The Workshop is gone, but files the guest created as root couldn't be deleted. Remove the reported directory with `sudo` when convenient. |
+| `release` reports quarantined leftovers | The Workshop is gone, but some files could not be deleted. Inspect the reported directory and remove it when convenient. |
+| A system package is missing | Record it in `/notes/status.md`; add it to the trusted SDK template and use a fresh Workshop. |
 | Copilot asks for `/login`, or the token check fails | Unlock the host keyring (see [setup](#create-or-rotate-a-copilot-token)), release, and assign again. Or [enter the token by hand](#enter-a-token-by-hand). |
 | Copilot exited | Release and assign the task again. |
 
@@ -201,10 +202,11 @@ prompts.
 - **Don't run `workshop` by hand against a slot's runtime directory.**
   The guest can rewrite files there; the controller only uses a clean
   copy.
-- **Expect some agent-written files to be owned by another user.** The
-  agent has `sudo` in its Workshop, and files it creates as root appear
-  on the host as uid 1000000. Review the notes before committing, and
-  delete such files with `sudo`.
+- **Review agent-written notes before committing.** The Workshop user
+  cannot sudo to root and is removed from the `sudo`, `lxd`, and `adm`
+  groups, but unexpected ownership and other unsafe files still need
+  review. User-level software installation and network access remain
+  possible.
 
 ## Set up a Copilot token
 

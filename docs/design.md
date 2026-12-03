@@ -102,6 +102,17 @@ against the clean path: the restart probe showed that `/project` rebinds
 to that path and becomes guest-writable again. Never read the old lock
 or definitions.
 
+The pilot SDK installs system packages during setup, removes the
+`workshop` user's cloud-init root sudo rule and membership in the `sudo`,
+`lxd`, and `adm` groups, and locks its password. Workshop uses sudo to
+run project hooks and guest commands as `workshop`, so the user retains
+sudo permission only to that same user and group. Before starting a pane,
+the controller checks the sudo policy, account lock, and effective groups.
+A failed check retains the reservation. System-level SDK hooks still run
+as root. If a system package is missing, record it in the task notes and
+add it to the trusted template for a fresh Workshop; user-level installs
+and outbound network access remain possible.
+
 ### Recovery limitations
 
 - **Stopped Workshop:** keep the reservation if removal cannot be
@@ -110,7 +121,7 @@ or definitions.
   supported recovery has been established. Do not restart the old guest
   against the clean project or force-delete its LXD instance. Reassignment
   remains blocked until removal can be verified. Host reboot behavior has
-  not been tested; this problem has not been reported upstream.
+  not been tested.
 - **Guest-root leftovers:** once Workshop removal is verified, an
   undeletable assignment directory is moved to private host-managed
   quarantine without following symlinks. The path is reported for
@@ -207,6 +218,11 @@ home are per Workshop; a new assignment starts with a new home. The
 pilot currently uses a guest-local home via an internal mount; seeding
 instructions and the eventual storage and cleanup mechanism still need
 implementation and verification.
+
+Use the Copilot version supplied by the SDK's `latest/stable` channel.
+Slot panes set `COPILOT_AUTO_UPDATE=false`, including shell sessions, so
+Copilot does not update itself at startup. A fresh Workshop can pick up
+a newer SDK version.
 
 The controller defaults to `--max-ai-credits 300`. The per-project
 `max_ai_credits` override must be at least 30 credits. This

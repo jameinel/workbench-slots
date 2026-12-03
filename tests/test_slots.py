@@ -48,6 +48,7 @@ class ControllerTests(unittest.TestCase):
         self.state = "off"
         self.failure = None
         self.calls = []
+        self.pane_args = None
         self.head = "a" * 40 + "\ndetached\n"
         self.original_run = subprocess.run
         self.start_patch("workshop", self.workshop)
@@ -80,6 +81,8 @@ class ControllerTests(unittest.TestCase):
             return "0\n"
         if command == "new-window":
             return "@1\n"
+        if command == "respawn-pane":
+            self.pane_args = args
         return ""
 
     def run_command(self, args, **kwargs):
@@ -100,6 +103,10 @@ class ControllerTests(unittest.TestCase):
         elif command == "remove":
             self.state = "off"
         elif command == "exec":
+            if "passwd -S workshop" in args[-1]:
+                self.step("verify-sudo")
+            elif 'groups=" $(id -nG) "' in args[-1]:
+                self.step("verify-groups")
             return self.head
         return ""
 
@@ -127,7 +134,8 @@ class ControllerTests(unittest.TestCase):
                 self.release()
 
     def test_assignment_failures_can_be_released(self):
-        for step in ("launch", "stop", "remount", "start", "verify", "exec",
+        for step in ("launch", "stop", "remount", "start", "verify", "verify-sudo",
+                     "verify-groups", "exec",
                      "tmux-new-window", "tmux-set-window-option", "tmux-respawn-pane"):
             with self.subTest(step=step):
                 self.failure = step
@@ -138,6 +146,27 @@ class ControllerTests(unittest.TestCase):
                 self.assertNotIn("1", slots.load_records(self.runtime))
                 self.assertTrue(self.checkout.exists())
                 self.assertTrue(self.notes.exists())
+
+    def test_guest_restriction_failure_prevents_pane_start(self):
+        for step in ("verify-sudo", "verify-groups"):
+            with self.subTest(step=step):
+                self.failure = step
+                self.calls.clear()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.assign()
+                self.assertLess(self.calls.index("exchange"), self.calls.index(step))
+                self.assertNotIn("tmux-respawn-pane", self.calls)
+                self.assertIn("1", slots.load_records(self.runtime))
+                self.release()
+
+    def test_slot_panes_disable_copilot_auto_update(self):
+        self.controller.secret = {"service": "test"}
+        for shell in (True, False):
+            with self.subTest(shell=shell):
+                self.controller.assign(1, str(self.checkout), str(self.notes), shell)
+                self.assertIn("COPILOT_AUTO_UPDATE=false", self.pane_args)
+                self.assertIn("bash" if shell else "copilot", self.pane_args)
+                self.release()
 
     def test_exchange_failure_and_retry_after_exchange(self):
         self.failure = "exchange"

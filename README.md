@@ -17,8 +17,11 @@ Workshop can reuse cached images and SDKs without inheriting the previous
 task's guest state.
 
 The agent can edit, build, test, and prepare local checkpoints or PR
-updates. Signing keys and GitHub write credentials stay on the host. You
-review and approve the specific push, PR edit, or reply before it goes out.
+updates. It cannot use sudo to become guest root; system packages are
+installed during setup, though user-level installs and network access
+remain possible. Signing keys and GitHub write credentials stay on the
+host. You review and approve the specific push, PR edit, or reply before
+it goes out.
 
 **Status:** the host controller supports assignment and release. Start
 with one slot and disposable data. Publishing remains manual.

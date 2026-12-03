@@ -26,6 +26,10 @@ cache and Copilot config are backed by directories **inside the guest**
 under `/home/workshop/.workbench-pilot/`, not by host storage. Leave
 `copilot:github-token` and any SSH agent plug disconnected. Do not copy
 host Copilot or GitHub credentials into the runtime project.
+The pilot SDK installs system packages at setup time and removes the
+Workshop user's root sudo access and `sudo`, `lxd`, and `adm` group
+memberships. Add missing system packages to the trusted setup hook and
+launch a fresh Workshop.
 
 ## Prepare disposable assignments
 

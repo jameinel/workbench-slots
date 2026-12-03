@@ -5,3 +5,29 @@ install -d -o 1000 -g 1000 -m 0700 /home/workshop/.workbench-pilot{,/go-mod-cach
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl git
+
+sudoers=/etc/sudoers.d/90-cloud-init-users
+rule='workshop ALL=(ALL) NOPASSWD:ALL'
+if [[ ! -f "$sudoers" ]] || [[ $(grep -Fxc "$rule" "$sudoers") != 1 ]]; then
+    echo "Expected cloud-init sudo rule for workshop not found" >&2
+    exit 1
+fi
+temporary=$(mktemp /etc/sudoers.d/workbench.XXXXXXXX)
+trap 'rm -f -- "$temporary"' EXIT
+grep -Fvx "$rule" "$sudoers" > "$temporary"
+chmod 0440 "$temporary"
+visudo -cf "$temporary"
+mv -f -- "$temporary" "$sudoers"
+printf '%s\n' 'workshop ALL=(workshop:workshop) NOPASSWD: ALL' > "$temporary"
+chmod 0440 "$temporary"
+visudo -cf "$temporary"
+mv -f -- "$temporary" /etc/sudoers.d/99-workbench-self
+visudo -c
+
+groups=" $(id -nG workshop) "
+for group in sudo lxd adm; do
+    if [[ "$groups" == *" $group "* ]]; then
+        gpasswd -d workshop "$group"
+    fi
+done
+passwd -l workshop

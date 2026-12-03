@@ -172,6 +172,30 @@ def verify_mounts(project, name, paths):
         )
 
 
+def verify_guest_restrictions(project, name):
+    workshop(
+        project, "exec", "--uid", "0", name, "--", "sh", "-ec",
+        'test "$(id -u)" = 0; test "$(id -u workshop)" = 1000; '
+        'set -- $(passwd -S workshop); test "$2" = L; '
+        'output=$(LC_ALL=C sudo -n -l -U workshop); '
+        'expected=$(printf "User workshop may run the following commands on %s:\\n'
+        '    (workshop : workshop) NOPASSWD: ALL" "$(hostname)"); '
+        'if [ "$output" != "$expected" ]; then '
+        'printf "Unexpected sudo policy: %s\\n" "$output" >&2; exit 1; fi',
+    )
+    workshop(
+        project, "exec", name, "--", "sh", "-ec",
+        'test "$(id -u)" = 1000; '
+        'sudo -n -u workshop -g workshop true; '
+        'if sudo -n -u root true 2>/dev/null; then '
+        'echo "workshop can sudo to root" >&2; exit 1; fi; '
+        'groups=" $(id -nG) "; '
+        'for group in sudo lxd adm; do '
+        'case "$groups" in *" $group "*) '
+        'echo "workshop still belongs to $group" >&2; exit 1;; esac; done',
+    )
+
+
 def tmux_session(name):
     existing = subprocess.run(
         ["tmux", "display-message", "-p", "-t", f"={name}:", "#{session_id}"],
@@ -302,6 +326,7 @@ class Controller:
         workshop(project, "start", name, capture=False)
         self.seal(record, project)
         verify_mounts(project, name, paths)
+        verify_guest_restrictions(project, name)
         head = workshop(
             project, "exec", "-w", "/workspace", name, "--", "sh", "-ec",
             'test "$(git rev-parse --absolute-git-dir)" = /workspace/.git; '
@@ -338,7 +363,8 @@ class Controller:
         call(
             "tmux", "respawn-pane", "-k", "-t", window, "workshop", "-p", str(project),
             "exec", "-i", "-w", "/workspace", name, "--",
-            "env", "-u", "COPILOT_GITHUB_TOKEN", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", *guest,
+            "env", "-u", "COPILOT_GITHUB_TOKEN", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN",
+            "COPILOT_AUTO_UPDATE=false", *guest,
         )
         self.transition(record, "ready")
         print(f"Assigned slot {n}. Attach with: tmux attach -t {self.session}")
