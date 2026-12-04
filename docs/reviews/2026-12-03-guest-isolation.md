@@ -1,5 +1,9 @@
 # Guest isolation and controller feedback
 
+> Archived review record; not updated. Items 1, 3, and 5 of the
+> implementation plan have since landed, and open work moved to the
+> [roadmap](../roadmap.md).
+
 Review of the uncommitted controller changes on top of `a62fc41`, plus the
 decisions reached on guest privileges, package installation, caching, and
 the Copilot home. 2026-12-03. This replaces the earlier controller review;

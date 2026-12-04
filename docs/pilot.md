@@ -192,21 +192,8 @@ only Copilot in a continuously running Workshop is a separate case.
   passed; an authenticated Copilot session was not tested. Release
   removed the Workshop without quarantine.
 
-### Next steps
-
-- Test an authenticated Copilot session with the restricted guest and
-  confirm the dedicated token cannot write to repositories.
-- Provide selected personal instructions to each Workshop without
-  replacing the SDK's Workshop instructions. Decide how to retain or
-  inspect the per-Workshop Copilot home before release.
-- Add slot respawn, usage reports, and silence monitoring; implement
-  host-side notes review and test the review and signing handoff.
-- Test four simultaneous slots and measure disk use during a
-  representative build. Test keyring access after reboot or over SSH
-  without an unlocked desktop session.
-- Shared dependency and build caches remain a design goal. An apt cache
-  is deferred. Keep the existing stopped-Workshop workaround; a cleanup
-  bug has been filed.
+Remaining validation and implementation work is tracked in the
+[roadmap](roadmap.md).
 
 ## Disk footprint
 

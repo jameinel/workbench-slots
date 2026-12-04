@@ -29,6 +29,7 @@ with one slot and disposable data. Publishing remains manual.
 - [Design and decisions](docs/design.md)
 - [Using Workbench Slots: start, work on, review, pause, and finish tasks](docs/workflow.md)
 - [Pilot and acceptance checks](docs/pilot.md)
+- [Roadmap: open work in priority order](docs/roadmap.md)
 - [Manual pilot setup](pilot/README.md)
 - [Illustrative local configuration](config.example.toml)
 
